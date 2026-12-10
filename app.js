@@ -1,3 +1,4 @@
+import { renderServiceStudentView, highlightServiceText } from "./sunlit-view.mjs?v=20261210";
 const SERVICE_RECORD_BUILD = "v1.5.6-download-date-asc";
 function servicePolishText(text){
   const count=(text.match(/[\p{L}\p{N}]/gu)||[]).length;
@@ -26,6 +27,7 @@ let accessProfile = null;
 let students = [];
 let recentRecords = [];
 let studentRecordActivity = new Map();
+let serviceDisplayRecords = []; // Read-only cache of the existing authorized query.
 let teacherDirectory = [];
 let accessNameDirectory = {};
 
@@ -238,6 +240,8 @@ $("studentSearch").oninput=renderStudents;
 $("departmentFilter").onchange=renderStudents;
 $("gradeFilter").onchange=renderStudents;
 $("studentSort").onchange=renderStudents;
+$("sunlitStatus").onchange=renderStudents;
+$("sunlitReset").onclick=()=>{for(const id of ["studentSearch","departmentFilter","gradeFilter","sunlitStatus"])$(id).value="";renderStudents();};
 $("dashboardSearch").oninput=renderRecordDashboard;
 $("dashboardDepartmentFilter").onchange=renderRecordDashboard;
 $("dashboardGradeFilter").onchange=renderRecordDashboard;
@@ -304,6 +308,7 @@ onAuthStateChanged(auth,async user=>{
 });
 
 async function loadAll(){
+  serviceDisplayRecords = [];
   await loadStudents();
   await Promise.all([loadStudentRecordActivity(),loadRecentRecords(),loadAuditLogs(),loadRecycleBin()]);
   renderStudentFilters();
@@ -319,6 +324,7 @@ async function loadStudentRecordActivity(){
   const constraints=[where("ownerEmail","==",effectiveOwnerEmail())];
   if(isAssistant())constraints.push(where("createdBy","==",(currentUser.email||"").toLowerCase()));
   const snap=await getDocs(query(collection(db,"records"),...constraints));
+  serviceDisplayRecords=snap.docs.map(d=>({id:d.id,...d.data()})).filter(r=>r.deleted!==true&&r.studentId);
   studentRecordActivity=new Map();
   snap.docs.forEach(recordDoc=>{
     const record=recordDoc.data();
@@ -419,28 +425,16 @@ function renderStudentFilters(){
 }
 
 function renderStudents(){
-  const key=($("studentSearch").value||"").trim().toLowerCase();
-  const department=$("departmentFilter").value;
-  const grade=$("gradeFilter").value;
-  const sort=$("studentSort").value;
-  const list=students.filter(s=>(!key||[s.name,s.studentId,departmentDisplay(s),programClassDisplay(s)].join(" ").toLowerCase().includes(key))&&(!department||departmentBase(s)===department)&&(!grade||gradeFilterValue(s)===grade));
-  list.sort((a,b)=>{
-    if(sort==="record-desc"||sort==="record-asc"){
-      const aTime=studentRecordActivity.get(a.id)?.latestCreated||0;
-      const bTime=studentRecordActivity.get(b.id)?.latestCreated||0;
-      if(aTime!==bTime){
-        if(!aTime)return 1;
-        if(!bTime)return -1;
-        return sort==="record-desc"?bTime-aTime:aTime-bTime;
-      }
+  renderServiceStudentView({
+    students, records:serviceDisplayRecords, activity:studentRecordActivity,
+    helpers:{departmentDisplay,departmentBase,programClassDisplay,gradeFilterValue,displayMulti,isTeacher,hasUnseenRecordChange},
+    actions:{
+      add:id=>openRecordForm(id),
+      view:id=>{markStudentRecordsSeen(id);renderStudents();openStudentRecords(id);},
+      edit:id=>openStudentForm(id),
+      transfer:id=>openTransferDialog([id])
     }
-    return String(a.name||"").localeCompare(String(b.name||""),"zh-Hant");
   });
-  $("studentList").innerHTML=list.length?list.map(s=>`<article class="student-card">${hasUnseenRecordChange(s.id)?'<span class="new-badge">NEW</span>':""}<h3>${esc(s.name)}</h3><div class="meta">學號：${esc(s.studentId)}<br>科系：${esc(departmentDisplay(s))}<br>學制/系級：${esc(programClassDisplay(s))}<br>生理性別：${esc(s.biologicalSex||"")}<br>學生障別：${esc(displayMulti(s.disabilities||s.issues||[]))||"未填"}</div><div class="card-actions"><button class="primary-btn" data-add-record="${s.id}">新增服務紀錄</button><button class="ghost-btn" data-view-student="${s.id}">查看紀錄</button><button class="ghost-btn" data-edit-student="${s.id}">修改學生</button>${isTeacher()?`<button class="ghost-btn" data-transfer-student="${s.id}">轉移</button>`:""}</div></article>`).join(""):'<div class="empty">找不到符合篩選條件的學生。</div>';
-  document.querySelectorAll("[data-add-record]").forEach(b=>b.onclick=()=>openRecordForm(b.dataset.addRecord));
-  document.querySelectorAll("[data-view-student]").forEach(b=>b.onclick=()=>{markStudentRecordsSeen(b.dataset.viewStudent);renderStudents();openStudentRecords(b.dataset.viewStudent);});
-  document.querySelectorAll("[data-edit-student]").forEach(b=>b.onclick=()=>openStudentForm(b.dataset.editStudent));
-  document.querySelectorAll("[data-transfer-student]").forEach(b=>b.onclick=()=>openTransferDialog([b.dataset.transferStudent]));
 }
 
 function studentPayload(fd){return {name:fd.get("name"),biologicalSex:fd.get("biologicalSex"),studentId:fd.get("studentId"),division:fd.get("division")||"",department:String(fd.get("department")||"").trim().replace(/系$/u,""),program:fd.get("program"),entryAcademicYear:fd.get("entryAcademicYear")?Number(fd.get("entryAcademicYear")):null,gradeSuffix:fd.get("gradeSuffix")||"",disabilities:fd.getAll("disabilities"),studentNote:fd.get("studentNote")||""};}
@@ -1127,7 +1121,7 @@ function switchView(view){
   $("pageTitle").textContent={students:"我的學生",dashboard:"儀表板",records:"最近紀錄",history:"操作紀錄",recycle:"我的回收桶",batchDownload:"批次下載",batchAdd:"批次新增紀錄",batchManage:"批次修改與刪除",transfer:"批次轉移",settings:"系統設定"}[view]||"";
   if(view==="dashboard")renderRecordDashboard(); if(view==="history")loadAuditLogs(); if(view==="recycle")loadRecycleBin(); if(view==="batchDownload")renderBatchDownloadView(); if(view==="batchAdd")renderBatchAddView(); if(view==="batchManage")renderBatchManageView(); if(view==="transfer"&&isTeacher())renderTransferView();
 }
-function openModal(html){$("modalContent").innerHTML=html;$("modal").classList.remove("hidden");}
+function openModal(html){$("modalContent").innerHTML=html;highlightServiceText($("modalContent"),$("studentSearch").value);$("modal").classList.remove("hidden");}
 function closeModal(){$("modal").classList.add("hidden");$("modalContent").innerHTML="";}
 function toast(text){$("toast").textContent=text;$("toast").classList.remove("hidden");setTimeout(()=>$("toast").classList.add("hidden"),2200);}
 
