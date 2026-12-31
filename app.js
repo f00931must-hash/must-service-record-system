@@ -25,7 +25,7 @@ const provider = new GoogleAuthProvider();
 let helperSession={logout:()=>firebaseSignOut(auth),beforeGoogleLogin:async()=>{}};
 const signOut=selectedAuth=>selectedAuth===auth?helperSession.logout():firebaseSignOut(selectedAuth);
 try{
-  const module=await Promise.race([import("https://f00931must-hash.github.io/must-resource-center/helper-accounts/child-session.mjs?v=20261231-nas1"),new Promise((_,reject)=>setTimeout(()=>reject(new Error("optional-helper-bridge-timeout")),3000))]);
+  const module=await Promise.race([import("https://f00931must-hash.github.io/must-resource-center/helper-accounts/child-session.mjs?v=20261231-diagnostic1"),new Promise((_,reject)=>setTimeout(()=>reject(new Error("optional-helper-bridge-timeout")),3000))]);
   helperSession=await module.prepareHelperSession({auth,system:"serviceRecord",signInWithCustomToken,signOut:firebaseSignOut,setPersistence,browserLocalPersistence});
 }catch{/* Optional bridge failure does not interrupt existing Google login. */}
 async function helperGooglePopup(...args){await helperSession.beforeGoogleLogin();return signInWithPopup(...args)}
