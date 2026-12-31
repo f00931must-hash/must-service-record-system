@@ -2,6 +2,43 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Additional gate for NAS-issued helper sessions. Existing Google rules below
+    // are preserved; a delegated session can never become a teacher session.
+    function helperLoginAllowed() {
+      return request.auth == null
+        || request.auth.token.firebase.sign_in_provider != 'custom'
+        || helperCustomLogin();
+    }
+    function helperCustomLogin() {
+      return request.auth.token.get('helperBridge', 0) == 1
+        && request.auth.token.get('helperProject', '') == 'must-service-record-system'
+        && request.auth.token.get('helperSessionId', '') is string
+        && request.auth.token.get('helperSessionId', '').matches('^[a-f0-9-]{36}$')
+        && exists(/databases/$(database)/documents/helperLoginSessions/$(request.auth.token.helperSessionId))
+        && helperSessionValid(get(/databases/$(database)/documents/helperLoginSessions/$(request.auth.token.helperSessionId)).data);
+    }
+    function helperSessionValid(s) {
+      return s.enabled == true && s.uid == request.auth.uid
+        && s.email == request.auth.token.email.lower()
+        && s.portalUid == request.auth.token.get('helperPortalUid', '')
+        && s.ownerEmail == request.auth.token.get('helperOwner', '')
+        && s.expiresAtMs > request.time.toMillis()
+        && helperMembershipMatches(s);
+    }
+
+    function helperMembershipMatches(s) {
+      let users = exists(/databases/$(database)/documents/settings/serviceAccess) ? get(/databases/$(database)/documents/settings/serviceAccess).data.get('users', {}) : {};
+      let row = users.get(s.email, {});
+      return ((s.email in users && row.get('enabled', false) == true
+          && row.get('role', '') == 'assistant' && row.get('ownerEmail', '').lower() == s.ownerEmail)
+        || (!(s.email in users)
+          && exists(/databases/$(database)/documents/serviceAssistants/$(s.email))
+          && get(/databases/$(database)/documents/serviceAssistants/$(s.email)).data.get('enabled', false) == true
+          && get(/databases/$(database)/documents/serviceAssistants/$(s.email)).data.get('role', 'assistant') == 'assistant'
+          && get(/databases/$(database)/documents/serviceAssistants/$(s.email)).data.get('ownerEmail', '').lower() == s.ownerEmail));
+    }
+
+
     function signedIn() {
       return request.auth != null && request.auth.token.email != null;
     }
@@ -95,54 +132,54 @@ service cloud.firestore {
     }
 
     match /settings/serviceAccess {
-      allow read: if signedIn();
-      allow create, update: if canManageAccess();
-      allow delete: if false;
+      allow read: if helperLoginAllowed() && (signedIn());
+      allow create, update: if helperLoginAllowed() && (canManageAccess());
+      allow delete: if helperLoginAllowed() && (false);
     }
 
     match /serviceAssistants/{assistantEmail} {
-      allow get: if signedIn()
+      allow get: if helperLoginAllowed() && (signedIn()
         && (assistantEmail == email()
-          || (isTeacher() && resource.data.ownerEmail.lower() == email()));
-      allow list: if isTeacher();
-      allow create: if isTeacher()
+          || (isTeacher() && resource.data.ownerEmail.lower() == email())));
+      allow list: if helperLoginAllowed() && (isTeacher());
+      allow create: if helperLoginAllowed() && (isTeacher()
         && assistantEmail == request.resource.data.email.lower()
         && request.resource.data.ownerEmail.lower() == email()
-        && request.resource.data.role == "assistant";
-      allow update: if isTeacher()
+        && request.resource.data.role == "assistant");
+      allow update: if helperLoginAllowed() && (isTeacher()
         && resource.data.ownerEmail.lower() == email()
         && request.resource.data.ownerEmail.lower() == email()
-        && request.resource.data.role == "assistant";
-      allow delete: if isTeacher() && resource.data.ownerEmail.lower() == email();
+        && request.resource.data.role == "assistant");
+      allow delete: if helperLoginAllowed() && (isTeacher() && resource.data.ownerEmail.lower() == email());
     }
 
     match /authorizedTeachers/{uid} {
-      allow read: if enabled();
-      allow write: if false;
+      allow read: if helperLoginAllowed() && (enabled());
+      allow write: if helperLoginAllowed() && (false);
     }
 
     match /teachers/{teacherId} {
-      allow read: if signedIn() && request.auth.uid == teacherId;
-      allow write: if false;
+      allow read: if helperLoginAllowed() && (signedIn() && request.auth.uid == teacherId);
+      allow write: if helperLoginAllowed() && (false);
       match /students/{studentId} {
-        allow read: if signedIn() && request.auth.uid == teacherId;
-        allow write: if false;
+        allow read: if helperLoginAllowed() && (signedIn() && request.auth.uid == teacherId);
+        allow write: if helperLoginAllowed() && (false);
         match /records/{recordId} {
-          allow read: if signedIn() && request.auth.uid == teacherId;
-          allow write: if false;
+          allow read: if helperLoginAllowed() && (signedIn() && request.auth.uid == teacherId);
+          allow write: if helperLoginAllowed() && (false);
         }
       }
     }
 
     match /students/{studentId} {
-      allow read: if enabled() && resource.data.ownerEmail.lower() == ownerEmail();
+      allow read: if helperLoginAllowed() && (enabled() && resource.data.ownerEmail.lower() == ownerEmail());
 
-      allow create: if enabled()
+      allow create: if helperLoginAllowed() && (enabled()
         && request.resource.data.ownerEmail.lower() == ownerEmail()
         && request.resource.data.createdBy.lower() == email()
-        && request.resource.data.deleted == false;
+        && request.resource.data.deleted == false);
 
-      allow update: if enabled()
+      allow update: if helperLoginAllowed() && (enabled()
         && resource.data.ownerEmail.lower() == ownerEmail()
         && (
           (
@@ -157,25 +194,25 @@ service cloud.firestore {
             && request.resource.data.ownerEmail != resource.data.ownerEmail
             && validTransferTarget(request.resource.data.ownerEmail.lower())
           )
-        );
+        ));
 
-      allow delete: if false;
+      allow delete: if helperLoginAllowed() && (false);
     }
 
     match /records/{recordId} {
       // 個管老師可讀取名下全部紀錄；小幫手只能讀取自己建立的紀錄。
-      allow read: if enabled()
+      allow read: if helperLoginAllowed() && (enabled()
         && resource.data.ownerEmail.lower() == ownerEmail()
-        && (isTeacher() || resource.data.createdBy.lower() == email());
+        && (isTeacher() || resource.data.createdBy.lower() == email()));
 
-      allow create: if enabled()
+      allow create: if helperLoginAllowed() && (enabled()
         && request.resource.data.ownerEmail.lower() == ownerEmail()
         && request.resource.data.createdBy.lower() == email()
         && request.resource.data.deleted == false
         && exists(/databases/$(database)/documents/students/$(request.resource.data.studentId))
-        && get(/databases/$(database)/documents/students/$(request.resource.data.studentId)).data.ownerEmail.lower() == ownerEmail();
+        && get(/databases/$(database)/documents/students/$(request.resource.data.studentId)).data.ownerEmail.lower() == ownerEmail());
 
-      allow update: if enabled()
+      allow update: if helperLoginAllowed() && (enabled()
         && resource.data.ownerEmail.lower() == ownerEmail()
         && (isTeacher() || resource.data.createdBy.lower() == email())
         && request.resource.data.studentId == resource.data.studentId
@@ -187,36 +224,37 @@ service cloud.firestore {
             && request.resource.data.ownerEmail != resource.data.ownerEmail
             && validTransferTarget(request.resource.data.ownerEmail.lower())
           )
-        );
+        ));
 
-      allow delete: if false;
+      allow delete: if helperLoginAllowed() && (false);
     }
 
     match /auditLogs/{logId} {
       // 避免小幫手從操作紀錄讀到其他人服務紀錄的修改內容。
-      allow read: if enabled()
+      allow read: if helperLoginAllowed() && (enabled()
         && resource.data.ownerEmail.lower() == ownerEmail()
-        && (isTeacher() || resource.data.actorEmail.lower() == email());
-      allow create: if enabled()
+        && (isTeacher() || resource.data.actorEmail.lower() == email()));
+      allow create: if helperLoginAllowed() && (enabled()
         && request.resource.data.actorEmail.lower() == email()
-        && request.resource.data.ownerEmail.lower() == ownerEmail();
-      allow update, delete: if false;
+        && request.resource.data.ownerEmail.lower() == ownerEmail());
+      allow update, delete: if helperLoginAllowed() && (false);
     }
 
     match /transferLogs/{logId} {
-      allow read: if enabled()
+      allow read: if helperLoginAllowed() && (enabled()
         && (resource.data.fromEmail.lower() == ownerEmail()
           || resource.data.toEmail.lower() == ownerEmail()
-          || resource.data.operatorEmail.lower() == email());
-      allow create: if isTeacher()
+          || resource.data.operatorEmail.lower() == email()));
+      allow create: if helperLoginAllowed() && (isTeacher()
         && request.resource.data.operatorEmail.lower() == email()
         && request.resource.data.fromEmail.lower() == email()
-        && validTransferTarget(request.resource.data.toEmail.lower());
-      allow update, delete: if false;
+        && validTransferTarget(request.resource.data.toEmail.lower()));
+      allow update, delete: if helperLoginAllowed() && (false);
     }
 
     match /{document=**} {
-      allow read, write: if false;
+      allow read, write: if helperLoginAllowed() && (false);
     }
   }
 }
+

@@ -9,7 +9,7 @@ const DEFAULT_AI_ENDPOINT = "https://must-isp-ai-697793258377.asia-east1.run.app
 console.log("MUST Service Record System build", SERVICE_RECORD_BUILD);
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
-import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
+import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut as firebaseSignOut, onAuthStateChanged , signInWithCustomToken, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
 import {
   getFirestore, collection, doc, addDoc, setDoc, updateDoc, getDocs, getDoc,
   query, where, orderBy, limit, serverTimestamp, writeBatch, runTransaction, Timestamp
@@ -20,6 +20,16 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 const provider = new GoogleAuthProvider();
+
+// Optional helper sign-in bridge; the original Google path remains available.
+let helperSession={logout:()=>firebaseSignOut(auth),beforeGoogleLogin:async()=>{}};
+const signOut=selectedAuth=>selectedAuth===auth?helperSession.logout():firebaseSignOut(selectedAuth);
+try{
+  const module=await Promise.race([import("https://f00931must-hash.github.io/must-resource-center/helper-accounts/child-session.mjs?v=20261231-nas1"),new Promise((_,reject)=>setTimeout(()=>reject(new Error("optional-helper-bridge-timeout")),3000))]);
+  helperSession=await module.prepareHelperSession({auth,system:"serviceRecord",signInWithCustomToken,signOut:firebaseSignOut,setPersistence,browserLocalPersistence});
+}catch{/* Optional bridge failure does not interrupt existing Google login. */}
+async function helperGooglePopup(...args){await helperSession.beforeGoogleLogin();return signInWithPopup(...args)}
+
 const $ = id => document.getElementById(id);
 
 let currentUser = null;
@@ -232,7 +242,7 @@ async function writeAudit({action,targetType,targetId,studentId="",studentName="
   });
 }
 
-$("loginBtn").onclick=async()=>{ const btn=$("loginBtn");btn.disabled=true;btn.textContent="登入中...";try{await auth.authStateReady();if(!auth.currentUser)await signInWithPopup(auth,provider);}catch(err){const code=err?.code||"";if(code==="auth/popup-blocked"){await signInWithRedirect(auth,provider);return;}alert("Google 登入失敗："+(err.message||code||"未知錯誤"));}finally{btn.disabled=false;btn.textContent="使用 Google 帳號登入";} };
+$("loginBtn").onclick=async()=>{ const btn=$("loginBtn");btn.disabled=true;btn.textContent="登入中...";try{await auth.authStateReady();if(!auth.currentUser)await helperGooglePopup(auth,provider);}catch(err){const code=err?.code||"";if(code==="auth/popup-blocked"){await signInWithRedirect(auth,provider);return;}alert("Google 登入失敗："+(err.message||code||"未知錯誤"));}finally{btn.disabled=false;btn.textContent="使用 Google 帳號登入";} };
 $("logoutBtn").onclick=()=>signOut(auth);
 $("modalClose").onclick=closeModal;
 $("addStudentBtn").onclick=()=>openStudentForm();
@@ -1198,3 +1208,4 @@ async function renderBatchManageView(){
   field("remove").onclick=()=>apply(true);
   render();
 }
+
